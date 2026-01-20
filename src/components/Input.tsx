@@ -7,11 +7,12 @@ type InputProps = TextInputProps & {
   helper?: string;
 };
 
-export function Input({ label, helper, style, ...props }: InputProps) {
+export const Input = React.forwardRef<TextInput, InputProps>(({ label, helper, style, ...props }, ref) => {
   return (
     <View style={styles.container}>
       {label ? <Text style={styles.label}>{label}</Text> : null}
       <TextInput
+        ref={ref}
         placeholderTextColor={colors.muted}
         style={[styles.input, style]}
         {...props}
@@ -19,7 +20,9 @@ export function Input({ label, helper, style, ...props }: InputProps) {
       {helper ? <Text style={styles.helper}>{helper}</Text> : null}
     </View>
   );
-}
+});
+
+Input.displayName = 'Input';
 
 const styles = StyleSheet.create({
   container: {

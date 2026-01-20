@@ -1,11 +1,15 @@
-import React, { useState } from 'react';
-import { Alert, StyleSheet, Text, View } from 'react-native';
-import { Badge, Button, Card, Input, Screen } from '../components';
+import React, { useEffect, useRef, useState } from 'react';
+import { Alert, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useNavigation, useRoute } from '@react-navigation/native';
+import type { CompositeNavigationProp } from '@react-navigation/native';
+import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
+import type { RouteProp } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { Badge, Button, Card, Input, Screen, SubscriptionListItem } from '../components';
 import { Subscription, useSubscriptions } from '../lib/subscriptions';
+import { addSavingsEvent, getMonthlyEquivalent } from '../lib/savingsHistory';
 import { colors, spacing, typography } from '../theme';
-
-const formatCurrency = (value: number) =>
-  new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(value);
+import type { RootStackParamList, RootTabParamList } from '../../App';
 
 const defaultForm = {
   name: '',
@@ -19,14 +23,72 @@ const defaultForm = {
 
 type FormState = typeof defaultForm;
 
+const quickAddTemplates = [
+  { label: 'Netflix', amount: 15.99 },
+  { label: 'Spotify', amount: 9.99 },
+  { label: 'iCloud', amount: 2.99 },
+  { label: 'Amazon Prime', amount: 8.99 },
+  { label: 'YouTube Premium', amount: 13.99 },
+  { label: 'Disney+', amount: 7.99 },
+  { label: 'Apple One', amount: 19.95 },
+  { label: 'ChatGPT', amount: 19.99 }
+];
+
+const formatDateInput = (date: Date) => date.toISOString().slice(0, 10);
+
+const getDatePlusDays = (days: number) => {
+  const date = new Date();
+  date.setDate(date.getDate() + days);
+  return formatDateInput(date);
+};
+
 export function SubscriptionsScreen() {
   const { subscriptions, loading, addSubscription, updateSubscription, deleteSubscription } = useSubscriptions();
   const [form, setForm] = useState<FormState>(defaultForm);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const scrollRef = useRef<ScrollView>(null);
+  const amountInputRef = useRef<TextInput>(null);
+  const amountInputY = useRef<number | null>(null);
+  const formCardY = useRef<number | null>(null);
+  const rowLayouts = useRef<Record<string, number>>({});
+  const navigation = useNavigation<
+    CompositeNavigationProp<
+      BottomTabNavigationProp<RootTabParamList, 'Subscriptions'>,
+      NativeStackNavigationProp<RootStackParamList>
+    >
+  >();
+  const route = useRoute<RouteProp<RootTabParamList, 'Subscriptions'>>();
+  const focusId = route.params?.focusId;
+  const allCancelled = subscriptions.length > 0 && subscriptions.every((item) => item.cancelled);
+  const allPaused =
+    subscriptions.length > 0 && subscriptions.every((item) => !item.cancelled && item.paused);
 
   const resetForm = () => {
     setForm(defaultForm);
     setEditingId(null);
+  };
+
+  const focusAmountInput = () => {
+    if (typeof amountInputY.current === 'number' && typeof formCardY.current === 'number') {
+      const targetY = formCardY.current + amountInputY.current;
+      scrollRef.current?.scrollTo({ y: Math.max(targetY - spacing.md, 0), animated: true });
+    }
+    setTimeout(() => amountInputRef.current?.focus(), 200);
+  };
+
+  const handleQuickAdd = (template: (typeof quickAddTemplates)[number]) => {
+    setEditingId(null);
+    setForm({
+      name: template.label,
+      amount: template.amount.toString(),
+      billingCycle: 'monthly',
+      nextRenewal: getDatePlusDays(30),
+      isTrial: false,
+      trialEnds: '',
+      notes: ''
+    });
+    focusAmountInput();
   };
 
   const handleSubmit = () => {
@@ -58,8 +120,22 @@ export function SubscriptionsScreen() {
 
     if (editingId) {
       updateSubscription(editingId, payload);
+      void addSavingsEvent({
+        type: 'edited',
+        subscriptionId: editingId,
+        nameSnapshot: payload.name,
+        monthlyEquivalentSnapshot: getMonthlyEquivalent(payload.amount, payload.billingCycle),
+        at: new Date().toISOString()
+      });
     } else {
-      addSubscription(payload);
+      const newId = addSubscription(payload);
+      void addSavingsEvent({
+        type: 'created',
+        subscriptionId: newId,
+        nameSnapshot: payload.name,
+        monthlyEquivalentSnapshot: getMonthlyEquivalent(payload.amount, payload.billingCycle),
+        at: new Date().toISOString()
+      });
     }
 
     resetForm();
@@ -81,16 +157,73 @@ export function SubscriptionsScreen() {
   const handleDelete = (item: Subscription) => {
     Alert.alert('Remove subscription', `Delete ${item.name}?`, [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Delete', style: 'destructive', onPress: () => deleteSubscription(item.id) }
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: () => {
+          deleteSubscription(item.id);
+        }
+      }
     ]);
   };
 
+  useEffect(() => {
+    if (!focusId) return;
+
+    setHighlightedId(focusId);
+    navigation.setParams({ focusId: undefined });
+
+    const scrollToTarget = () => {
+      const targetY = rowLayouts.current[focusId];
+      if (typeof targetY === 'number') {
+        scrollRef.current?.scrollTo({ y: Math.max(targetY - spacing.md, 0), animated: true });
+        return true;
+      }
+      return false;
+    };
+
+    const initialScrolled = scrollToTarget();
+    const retryTimer = initialScrolled ? null : setTimeout(scrollToTarget, 200);
+    const highlightTimer = setTimeout(() => setHighlightedId(null), 2200);
+
+    return () => {
+      if (retryTimer) clearTimeout(retryTimer);
+      clearTimeout(highlightTimer);
+    };
+  }, [focusId, navigation]);
+
   return (
-    <Screen>
+    <Screen scrollRef={scrollRef} contentContainerStyle={{ paddingBottom: 140 }}>
       <Text style={styles.title}>Subscriptions</Text>
       <Text style={styles.subtitle}>Add recurring plans and keep them tidy.</Text>
 
-      <Card style={styles.formCard}>
+      <Card style={styles.quickAddCard}>
+        <View style={styles.quickAddHeader}>
+          <Text style={styles.sectionTitle}>Quick add</Text>
+          <View style={styles.quickAddActions}>
+            <Button label="Import CSV" variant="secondary" onPress={() => navigation.navigate('PasteCsvImport')} />
+            <Button label="Paste receipt" variant="ghost" onPress={() => navigation.navigate('PasteReceipt')} />
+          </View>
+        </View>
+        <View style={styles.quickAddRow}>
+          {quickAddTemplates.map((template) => (
+            <Button
+              key={template.label}
+              label={template.label}
+              variant="ghost"
+              style={styles.quickAddButton}
+              onPress={() => handleQuickAdd(template)}
+            />
+          ))}
+        </View>
+      </Card>
+
+      <Card
+        style={styles.formCard}
+        onLayout={(event) => {
+          formCardY.current = event.nativeEvent.layout.y;
+        }}
+      >
         <Text style={styles.sectionTitle}>{editingId ? 'Edit subscription' : 'New subscription'}</Text>
         <Input
           label="Name"
@@ -98,13 +231,20 @@ export function SubscriptionsScreen() {
           onChangeText={(value) => setForm((prev) => ({ ...prev, name: value }))}
           placeholder="Netflix, Figma, Dropbox"
         />
-        <Input
-          label="Amount"
-          value={form.amount}
-          onChangeText={(value) => setForm((prev) => ({ ...prev, amount: value }))}
-          keyboardType="decimal-pad"
-          placeholder="19.99"
-        />
+        <View
+          onLayout={(event) => {
+            amountInputY.current = event.nativeEvent.layout.y;
+          }}
+        >
+          <Input
+            ref={amountInputRef}
+            label="Amount"
+            value={form.amount}
+            onChangeText={(value) => setForm((prev) => ({ ...prev, amount: value }))}
+            keyboardType="decimal-pad"
+            placeholder="19.99"
+          />
+        </View>
         <View style={styles.rowButtons}>
           <Button
             label="Monthly"
@@ -163,28 +303,36 @@ export function SubscriptionsScreen() {
         <Text style={styles.muted}>Syncing your subscriptions...</Text>
       ) : subscriptions.length === 0 ? (
         <Card style={styles.emptyCard}>
-          <Text style={styles.emptyTitle}>Nothing here yet</Text>
-          <Text style={styles.muted}>Add a subscription to start tracking renewals.</Text>
+          <Text style={styles.emptyTitle}>No subscriptions yet</Text>
+          <Text style={styles.muted}>Import a CSV to detect your recurring plans.</Text>
+          <Button label="Import subscriptions" onPress={() => navigation.navigate('PasteCsvImport')} />
+        </Card>
+      ) : allCancelled ? (
+        <Card style={styles.emptyCard}>
+          <Text style={styles.emptyTitle}>All subscriptions are cancelled</Text>
+          <Text style={styles.muted}>Restore one to start tracking again.</Text>
+        </Card>
+      ) : allPaused ? (
+        <Card style={styles.emptyCard}>
+          <Text style={styles.emptyTitle}>All subscriptions are paused</Text>
+          <Text style={styles.muted}>Resume a subscription to see it here.</Text>
         </Card>
       ) : (
         subscriptions.map((item) => (
-          <Card key={item.id} style={styles.subscriptionCard}>
-            <View style={styles.subscriptionHeader}>
-              <View>
-                <Text style={styles.subscriptionName}>{item.name}</Text>
-                <Text style={styles.subscriptionMeta}>
-                  {formatCurrency(item.amount)} / {item.billingCycle}
-                </Text>
-              </View>
-              {item.isTrial ? <Badge label="Trial" tone="warning" /> : <Badge label="Active" tone="success" />}
-            </View>
-            <Text style={styles.subscriptionMeta}>Renews {new Date(item.nextRenewal).toDateString()}</Text>
-            {item.notes ? <Text style={styles.notes}>{item.notes}</Text> : null}
-            <View style={styles.rowButtons}>
-              <Button label="Edit" variant="secondary" onPress={() => handleEdit(item)} />
-              <Button label="Delete" variant="danger" onPress={() => handleDelete(item)} />
-            </View>
-          </Card>
+          <SubscriptionListItem
+            key={item.id}
+            item={item}
+            highlighted={highlightedId === item.id}
+            onLayout={(event) => {
+              rowLayouts.current[item.id] = event.nativeEvent.layout.y;
+            }}
+            onPress={(id) => navigation.navigate('SubscriptionDetails', { id })}
+            onDelete={(id) => {
+              const target = subscriptions.find((sub) => sub.id === id);
+              if (target) handleDelete(target);
+            }}
+            footer={<Button label="Edit" variant="secondary" onPress={() => handleEdit(item)} />}
+          />
         ))
       )}
     </Screen>
@@ -213,6 +361,31 @@ const styles = StyleSheet.create({
     marginBottom: spacing.lg,
     gap: spacing.sm
   },
+  quickAddCard: {
+    marginBottom: spacing.lg,
+    gap: spacing.sm
+  },
+  quickAddHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm
+  },
+  quickAddActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    flexWrap: 'wrap'
+  },
+  quickAddRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm
+  },
+  quickAddButton: {
+    paddingVertical: spacing.xs,
+    paddingHorizontal: spacing.md
+  },
   rowButtons: {
     flexDirection: 'row',
     gap: spacing.sm,
@@ -234,27 +407,5 @@ const styles = StyleSheet.create({
     fontWeight: typography.weights.semibold,
     color: colors.ink,
     marginBottom: spacing.xs
-  },
-  subscriptionCard: {
-    marginBottom: spacing.md,
-    gap: spacing.xs
-  },
-  subscriptionHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center'
-  },
-  subscriptionName: {
-    fontSize: typography.fontSizes.lg,
-    fontWeight: typography.weights.semibold,
-    color: colors.ink
-  },
-  subscriptionMeta: {
-    fontSize: typography.fontSizes.sm,
-    color: colors.muted
-  },
-  notes: {
-    color: colors.ink,
-    fontSize: typography.fontSizes.sm
   }
 });
